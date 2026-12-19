@@ -4,9 +4,9 @@ The packaged plugin includes portions of the following third-party software. The
 
 ## Elgato SDK packages
 
-- `@elgato/streamdeck` 2.1.0
-- `@elgato/schemas` 0.4.15
-- `@elgato/utils` 0.4.5
+- `@elgato/streamdeck` 3.0.8
+- `@elgato/schemas` 0.7.0
+- `@elgato/utils` 0.7.1
 
 MIT License
 
@@ -31,7 +31,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## ws 8.22.0
+## ws 8.23.1
 
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
@@ -54,7 +54,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Zod 3.25.76
+## Zod 4.6.7
 
 MIT License
 
