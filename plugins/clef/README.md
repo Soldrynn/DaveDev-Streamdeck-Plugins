@@ -92,16 +92,16 @@ next to the list after you add a playlist.
 
 ### Interface-based keys
 
-Windows does not expose shuffle, repeat, favorites, or playlists through its
-media-session API, so Shuffle, Repeat, Favorite, and Play Playlist reach the
-matching controls inside Apple Music for Windows through UI Automation, the
-accessibility API that screen readers use. Clef sends no keystrokes or mouse
-input, and the Apple Music window can stay minimized. These keys need the
-Apple Music window to exist, and an Apple Music update that changes its
-controls can stop them until Clef is updated. The Repeat key reads the mode
-from the control's English name, so on other display languages it still
-cycles repeat but shows the off icon. The Favorite key finds its button by
-the English name "Favorite" and needs an English display language.
+Clef uses Windows UI Automation (the same accessibility API screen readers
+use) for Shuffle, Repeat, Favorite, and Play Playlist. It sends no keystrokes
+or mouse input. Open the full Apple Music window first; it can stay minimized.
+If you only have the MiniPlayer open, bring back the full window and retry.
+An Apple Music update can change the controls these keys look for.
+
+The Favorite key recognizes English and French labels for the button in the
+playback controls. The Repeat key reads its mode from the English button name.
+On other display languages it can still cycle repeat, but its icon shows off.
+Play Playlist starts a playlist; there is no key for adding a song to it.
 
 ## Use the dial actions
 

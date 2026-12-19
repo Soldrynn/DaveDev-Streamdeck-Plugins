@@ -19,6 +19,7 @@ internal sealed class UiAutomationResolver : IDisposable
     private const string PlaylistIdSuffix = "IKIND:ePlaylist";
     private const string NavigationItemClass = "Microsoft.UI.Xaml.Controls.NavigationViewItem";
     private const string HeaderGroupClass = "NamedContainerAutomationPeer";
+    private static readonly string[] FavoriteNames = ["Favorite", "Add to Favorites", "Ajouter aux favoris", "Favoris"];
     private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(250);
     private static readonly bool Diagnostics = Environment.GetEnvironmentVariable("CLEF_UI_DIAGNOSTICS") == "1";
@@ -26,10 +27,19 @@ internal sealed class UiAutomationResolver : IDisposable
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly object _gate = new();
     private IUIAutomation? _automation;
-    private IUIAutomationElement? _window;
     private UiSnapshot _snapshot = new(false);
     private bool _disposed;
     private DateTimeOffset _lastErrorLoggedAt = DateTimeOffset.MinValue;
+
+    private readonly Func<IEnumerable<IUIAutomationElement>>? _testWindows;
+
+    public UiAutomationResolver() { }
+
+    internal UiAutomationResolver(IUIAutomation automation, Func<IEnumerable<IUIAutomationElement>> windows)
+    {
+        _automation = automation;
+        _testWindows = windows;
+    }
 
     public event Action? Changed;
     public UiSnapshot Snapshot { get { lock (_gate) return _snapshot; } }
@@ -38,7 +48,7 @@ internal sealed class UiAutomationResolver : IDisposable
 
     public Task SetShuffleAsync(bool? desired) => RunAsync(() =>
     {
-        var shuffle = Require(Find(Window(), Uia.AutomationIdProperty, ShuffleId), "shuffle button");
+        var shuffle = FindInAppleMusic(window => Find(window, Uia.AutomationIdProperty, ShuffleId), "shuffle button");
         var toggle = Pattern<IUIAutomationTogglePattern>(shuffle, Uia.TogglePattern);
         toggle.get_CurrentToggleState(out var state);
         var active = state == Uia.ToggleOn;
@@ -50,11 +60,10 @@ internal sealed class UiAutomationResolver : IDisposable
 
     public Task SetRepeatAsync(string? desired) => RunAsync(() =>
     {
-        var window = Window();
         var cycle = desired is null or "cycle";
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var repeat = Require(Find(window, Uia.AutomationIdProperty, RepeatId), "repeat button");
+            var repeat = FindInAppleMusic(window => Find(window, Uia.AutomationIdProperty, RepeatId), "repeat button");
             var current = RepeatModeFromName(Text(repeat, Uia.NameProperty));
             if (!cycle && current == desired) break;
             Pattern<IUIAutomationInvokePattern>(repeat, Uia.InvokePattern).Invoke();
@@ -67,14 +76,14 @@ internal sealed class UiAutomationResolver : IDisposable
 
     public Task FavoriteAsync() => RunAsync(() =>
     {
-        var favorite = Require(FindButtonByName(Window(), "Favorite"), "favorite button");
+        var favorite = FindInAppleMusic(FindPlaybackFavorite, "now-playing favorite button");
         Pattern<IUIAutomationInvokePattern>(favorite, Uia.InvokePattern).Invoke();
         return null;
     });
 
     public Task<object?> ListPlaylistsAsync() => RunAsync(() =>
     {
-        var window = Window();
+        var window = FindInAppleMusic(window => HasPlaylistSidebar(window) ? window : null, "playlist sidebar");
         var items = FindPlaylists(window);
         if (items.Count == 0)
         {
@@ -88,7 +97,7 @@ internal sealed class UiAutomationResolver : IDisposable
     {
         if (string.IsNullOrWhiteSpace(id) || !id.EndsWith(PlaylistIdSuffix, StringComparison.Ordinal))
             throw new InvalidOperationException("Choose a playlist for this key first.");
-        var window = Window();
+        var window = FindInAppleMusic(window => HasPlaylistSidebar(window) ? window : null, "playlist sidebar");
         var item = Find(window, Uia.AutomationIdProperty, id);
         if (item is null)
         {
@@ -96,7 +105,10 @@ internal sealed class UiAutomationResolver : IDisposable
             item = Require(Find(window, Uia.AutomationIdProperty, id), "playlist");
         }
         var name = Text(item, Uia.NameProperty);
-        Pattern<IUIAutomationSelectionItemPattern>(item, Uia.SelectionItemPattern).Select();
+        if (TryPattern<IUIAutomationSelectionItemPattern>(item, Uia.SelectionItemPattern) is { } selection)
+            selection.Select();
+        else
+            Pattern<IUIAutomationInvokePattern>(item, Uia.InvokePattern).Invoke();
         // Wait for the playlist page itself, not a Play button left over from the previous page:
         // the page header is a named group whose name starts with the playlist name.
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(2.5);
@@ -104,11 +116,9 @@ internal sealed class UiAutomationResolver : IDisposable
         while (DateTimeOffset.UtcNow < deadline)
         {
             Thread.Sleep(120);
-            var header = FindHeaderGroup(window, name);
-            play = header is null ? null : Find(header, Uia.AutomationIdProperty, PagePlayId);
+            play = FindPlaylistPlayButton(window, name);
             if (play is not null) break;
         }
-        play ??= Find(window, Uia.AutomationIdProperty, PagePlayId);
         Pattern<IUIAutomationInvokePattern>(Require(play, "playlist play button"), Uia.InvokePattern).Invoke();
         return null;
     });
@@ -134,7 +144,6 @@ internal sealed class UiAutomationResolver : IDisposable
             var completed = await Task.WhenAny(work, Task.Delay(OperationTimeout));
             if (completed != work)
             {
-                Invalidate();
                 throw new TimeoutException("Apple Music for Windows did not respond to the interface request.");
             }
             return await work;
@@ -152,7 +161,6 @@ internal sealed class UiAutomationResolver : IDisposable
         {
             // UIA surfaces failures as COMException, InvalidCastException, UnauthorizedAccessException,
             // ArgumentException, and more; none of them may escape into the helper's watchdog.
-            Invalidate();
             SetSnapshot(new(false));
             if (!swallow) throw new InvalidOperationException(ex is TimeoutException ? ex.Message : "Apple Music for Windows interface is unavailable.", ex);
             LogThrottled($"UI automation refresh: {ex.Message}");
@@ -166,18 +174,16 @@ internal sealed class UiAutomationResolver : IDisposable
 
     private void ReadState()
     {
-        if (!ProcessRunning())
+        IUIAutomationElement? shuffle = null;
+        IUIAutomationElement? repeat = null;
+        foreach (var window in (_testWindows?.Invoke() ?? AppleMusicWindows()))
         {
-            Invalidate();
-            SetSnapshot(new(false));
-            return;
+            shuffle ??= Find(window, Uia.AutomationIdProperty, ShuffleId);
+            repeat ??= Find(window, Uia.AutomationIdProperty, RepeatId);
+            if (shuffle is not null && repeat is not null) break;
         }
-        var window = Window();
-        var shuffle = Find(window, Uia.AutomationIdProperty, ShuffleId);
-        var repeat = Find(window, Uia.AutomationIdProperty, RepeatId);
         if (shuffle is null && repeat is null)
         {
-            Invalidate();
             SetSnapshot(new(false));
             return;
         }
@@ -191,52 +197,47 @@ internal sealed class UiAutomationResolver : IDisposable
         SetSnapshot(new(true, shuffleActive, repeatMode));
     }
 
-    private IUIAutomationElement Window()
+    private IUIAutomationElement FindInAppleMusic(
+        Func<IUIAutomationElement, IUIAutomationElement?> match, string what)
     {
-        if (_window is not null)
+        var foundWindow = false;
+        foreach (var window in (_testWindows?.Invoke() ?? AppleMusicWindows()))
         {
-            try
-            {
-                _window.GetCurrentPropertyValue(Uia.ProcessIdProperty, out var pid);
-                if (pid is int id && id > 0 && !ProcessExited(id)) return _window;
-            }
-            catch (COMException) { }
-            Invalidate();
+            foundWindow = true;
+            var element = match(window);
+            if (element is not null) return element;
         }
-        var automation = _automation ??= (IUIAutomation)(object)new CUIAutomationComObject();
-        automation.GetRootElement(out var root);
-        foreach (var process in Process.GetProcessesByName(ProcessName))
-        {
-            using (process)
-            {
-                automation.CreatePropertyCondition(Uia.ProcessIdProperty, process.Id, out var condition);
-                root.FindFirst(Uia.TreeScopeChildren, condition, out var window);
-                if (window is null) continue;
-                if (Find(window, Uia.AutomationIdProperty, ShuffleId) is null &&
-                    Find(window, Uia.AutomationIdProperty, RepeatId) is null) continue;
-                _window = window!;
-                if (Diagnostics) Trace($"Bound Apple Music window for process {process.Id}.");
-                return window;
-            }
-        }
-        throw new InvalidOperationException("Apple Music for Windows window is not open.");
+
+        if (!foundWindow) throw new InvalidOperationException("Apple Music for Windows window is not open.");
+        throw new InvalidOperationException($"Apple Music for Windows {what} was not found. Open the full Apple Music window and try again.");
     }
 
-    private static bool ProcessRunning()
+    private bool HasPlaylistSidebar(IUIAutomationElement window) =>
+        Find(window, Uia.AutomationIdProperty, PlaylistHeaderId) is not null;
+
+    private IEnumerable<IUIAutomationElement> AppleMusicWindows()
     {
         var processes = Process.GetProcessesByName(ProcessName);
-        try { return processes.Length > 0; }
-        finally { foreach (var process in processes) process.Dispose(); }
-    }
-
-    private static bool ProcessExited(int id)
-    {
         try
         {
-            using var process = Process.GetProcessById(id);
-            return process.HasExited;
+            if (processes.Length == 0) yield break;
+            var automation = _automation ??= (IUIAutomation)(object)new CUIAutomationComObject();
+            automation.GetRootElement(out var root);
+            foreach (var process in processes)
+            {
+                automation.CreatePropertyCondition(Uia.ProcessIdProperty, process.Id, out var condition);
+                root.FindAll(Uia.TreeScopeChildren, condition, out var windows);
+                if (windows is null) continue;
+                windows.get_Length(out var length);
+                if (Diagnostics) Trace($"Found {length} Apple Music window(s) for process {process.Id}.");
+                for (var i = 0; i < length; i++)
+                {
+                    windows.GetElement(i, out var window);
+                    yield return window;
+                }
+            }
         }
-        catch (ArgumentException) { return true; }
+        finally { foreach (var process in processes) process.Dispose(); }
     }
 
     private IUIAutomationElement? Find(IUIAutomationElement parent, int propertyId, object value)
@@ -246,13 +247,30 @@ internal sealed class UiAutomationResolver : IDisposable
         return found;
     }
 
-    private IUIAutomationElement? FindButtonByName(IUIAutomationElement parent, string name)
+    private IUIAutomationElement? FindPlaybackFavorite(IUIAutomationElement window)
     {
-        _automation!.CreatePropertyCondition(Uia.NameProperty, name, out var byName);
-        _automation.CreatePropertyCondition(Uia.ControlTypeProperty, Uia.ButtonControlType, out var byType);
-        _automation.CreateAndCondition(byName, byType, out var condition);
-        parent.FindFirst(Uia.TreeScopeDescendants, condition, out var found);
-        return found;
+        var anchor = Find(window, Uia.AutomationIdProperty, ShuffleId) ??
+            Find(window, Uia.AutomationIdProperty, RepeatId);
+        if (anchor is null) return null;
+
+        _automation!.get_RawViewWalker(out var walker);
+        walker.GetParentElement(anchor, out var playback);
+        for (var depth = 0; playback is not null && depth < 6; depth++)
+        {
+            _automation.CompareElements(playback, window, out var atWindow);
+            // The content area has similarly named buttons for artists and albums.
+            if (atWindow != 0 || HasPlaylistSidebar(playback)) break;
+            foreach (var name in FavoriteNames)
+            {
+                _automation.CreatePropertyCondition(Uia.NameProperty, name, out var byName);
+                _automation.CreatePropertyCondition(Uia.ControlTypeProperty, Uia.ButtonControlType, out var byType);
+                _automation.CreateAndCondition(byName, byType, out var condition);
+                playback.FindFirst(Uia.TreeScopeDescendants, condition, out var found);
+                if (found is not null) return found;
+            }
+            walker.GetParentElement(playback, out playback);
+        }
+        return null;
     }
 
     private List<(string Id, string Name)> FindPlaylists(IUIAutomationElement window)
@@ -274,20 +292,34 @@ internal sealed class UiAutomationResolver : IDisposable
         return result;
     }
 
-    private IUIAutomationElement? FindHeaderGroup(IUIAutomationElement window, string playlistName)
+    private IUIAutomationElement? FindPlaylistPlayButton(IUIAutomationElement window, string playlistName)
     {
         if (playlistName.Length == 0) return null;
-        _automation!.CreatePropertyCondition(Uia.ClassNameProperty, HeaderGroupClass, out var condition);
-        window.FindAll(Uia.TreeScopeDescendants, condition, out var groups);
-        if (groups is null) return null;
-        groups.get_Length(out var length);
-        for (var i = 0; i < length; i++)
+        _automation!.CreatePropertyCondition(Uia.ClassNameProperty, HeaderGroupClass, out var byClass);
+        _automation.CreatePropertyCondition(Uia.ControlTypeProperty, Uia.GroupControlType, out var byType);
+        return MatchGroup(byClass) ?? MatchGroup(byType);
+
+        IUIAutomationElement? MatchGroup(IUIAutomationCondition condition)
         {
-            groups.GetElement(i, out var group);
-            if (Text(group, Uia.NameProperty).StartsWith(playlistName, StringComparison.Ordinal)) return group;
+            window.FindAll(Uia.TreeScopeDescendants, condition, out var groups);
+            if (groups is null) return null;
+            groups.get_Length(out var length);
+            for (var i = 0; i < length; i++)
+            {
+                groups.GetElement(i, out var group);
+                if (!IsPlaylistHeading(Text(group, Uia.NameProperty), playlistName)) continue;
+                var play = Find(group, Uia.AutomationIdProperty, PagePlayId);
+                if (play is not null) return play;
+            }
+            return null;
         }
-        return null;
     }
+
+    internal static bool IsPlaylistHeading(string heading, string playlistName) =>
+        playlistName.Length > 0 && (heading.Equals(playlistName, StringComparison.Ordinal) ||
+            heading.StartsWith(playlistName + ",", StringComparison.Ordinal) ||
+            heading.StartsWith(playlistName + "\n", StringComparison.Ordinal) ||
+            heading.StartsWith(playlistName + "\r", StringComparison.Ordinal));
 
     private void ExpandPlaylistHeader(IUIAutomationElement window)
     {
@@ -303,8 +335,14 @@ internal sealed class UiAutomationResolver : IDisposable
 
     private static T Pattern<T>(IUIAutomationElement element, int patternId) where T : class
     {
+        return TryPattern<T>(element, patternId) ??
+            throw new InvalidOperationException("Apple Music for Windows control does not support this action.");
+    }
+
+    private static T? TryPattern<T>(IUIAutomationElement element, int patternId) where T : class
+    {
         element.GetCurrentPattern(patternId, out var pattern);
-        return pattern as T ?? throw new InvalidOperationException("Apple Music for Windows control does not support this action.");
+        return pattern as T;
     }
 
     private static string Text(IUIAutomationElement element, int propertyId)
@@ -315,8 +353,6 @@ internal sealed class UiAutomationResolver : IDisposable
 
     private static IUIAutomationElement Require(IUIAutomationElement? element, string what) =>
         element ?? throw new InvalidOperationException($"Apple Music for Windows {what} was not found.");
-
-    private void Invalidate() => _window = null;
 
     private void SetSnapshot(UiSnapshot snapshot)
     {
@@ -342,6 +378,5 @@ internal sealed class UiAutomationResolver : IDisposable
         // A worker abandoned by a timeout may still be running; keep the automation object
         // alive for it and let the process exit reclaim everything.
         _disposed = true;
-        _window = null;
     }
 }
