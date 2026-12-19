@@ -4,9 +4,11 @@ updates:
     directories:
       - /plugins/clef
     schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 10
+      interval: monthly
+    # Hold routine releases briefly; security updates are not subject to cooldown.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
     groups:
       elgato:
         patterns:
@@ -24,8 +26,10 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
     groups:
       actions:
         patterns:
