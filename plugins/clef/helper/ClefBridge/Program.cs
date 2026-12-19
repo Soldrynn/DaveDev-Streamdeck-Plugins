@@ -38,6 +38,7 @@ internal static class Program
         if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase))
         {
             ResolverSelfTests.Run();
+            await UiAutomationSelfTests.RunAsync();
             Console.WriteLine("Resolver self-tests passed.");
             return 0;
         }
