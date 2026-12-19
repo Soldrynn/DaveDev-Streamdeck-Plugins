@@ -23,6 +23,7 @@ internal static class Uia
     public const int ExpandCollapsePattern = 10005;
 
     public const int ButtonControlType = 50000;
+    public const int GroupControlType = 50026;
 
     public const int ToggleOn = 1;
 }
@@ -46,7 +47,7 @@ internal interface IUIAutomation
     void CreateTreeWalker(IUIAutomationCondition condition, out IntPtr walker);
     void get_ControlViewWalker(out IntPtr walker);
     void get_ContentViewWalker(out IntPtr walker);
-    void get_RawViewWalker(out IntPtr walker);
+    void get_RawViewWalker(out IUIAutomationTreeWalker walker);
     void get_RawViewCondition(out IUIAutomationCondition condition);
     void get_ControlViewCondition(out IUIAutomationCondition condition);
     void get_ContentViewCondition(out IUIAutomationCondition condition);
@@ -56,6 +57,12 @@ internal interface IUIAutomation
     void CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IUIAutomationCondition condition);
     void CreatePropertyConditionEx(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, int flags, out IUIAutomationCondition condition);
     void CreateAndCondition(IUIAutomationCondition condition1, IUIAutomationCondition condition2, out IUIAutomationCondition condition);
+}
+
+[ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("4042C624-389C-4AFC-A630-9DF854A541FC")]
+internal interface IUIAutomationTreeWalker
+{
+    void GetParentElement(IUIAutomationElement element, out IUIAutomationElement? parent);
 }
 
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("352FFBA8-0973-437C-A61F-F64CAFD81DF9")]
